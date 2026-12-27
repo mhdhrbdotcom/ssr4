@@ -1,22 +1,237 @@
-name: build
-on: [push, workflow_dispatch]
+name: RizzmeVisuals Ultimate Build (1.21.4 Java 21)
+
+on:
+  push:
+    branches: [ main, master ]
+  workflow_dispatch:
+
 jobs:
   build:
     runs-on: ubuntu-latest
+
     steps:
-      - uses: actions/checkout@v4
-      - run: |
-          if ls *.zip >/dev/null 2>&1; then unzip -o "*.zip"; fi
-      - uses: actions/setup-java@v4
+      - name: Instalacja Java 21
+        uses: actions/setup-java@v4
         with:
-          distribution: temurin
-          java-version: '25'
-      - uses: gradle/actions/setup-gradle@v4
-      - run: |
-          cd "$(dirname "$(find . -name "build.gradle*" | head -1)")"
-          chmod +x gradlew
-          ./gradlew build
-      - uses: actions/upload-artifact@v4
+          java-version: '21'
+          distribution: 'temurin'
+
+      - name: Instalacja Gradle 8.11.1
+        uses: gradle/actions/setup-gradle@v4
         with:
-          name: rizzmemod-jar
-          path: "**/build/libs/*.jar"
+          gradle-version: '8.11.1'
+
+      - name: Budowa struktury i zasobow RizzmeVisuals
+        run: |
+          mkdir -p RizzmeVisuals/src/main/resources/assets/rizzmevisuals/{lang,textures/capes,textures/item,models/item}
+          mkdir -p RizzmeVisuals/src/main/java/pl/rizzme/visuals/{config,module,effects,hud,gui,render,mixin}
+          cd RizzmeVisuals
+
+          cat << 'EOF' > settings.gradle
+          pluginManagement {
+              repositories {
+                  maven { name = 'Fabric'; url = 'https://fabricmc.net' }
+                  mavenCentral()
+                  gradlePluginPortal()
+              }
+          }
+          EOF
+
+          cat << 'EOF' > gradle.properties
+          org.gradle.jvmargs=-Xmx2G
+          minecraft_version=1.21.4
+          loader_version=0.16.10
+          fabric_version=0.119.2+1.21.4
+          mod_version=2.0.0
+          maven_group=pl.rizzme.visuals
+          archives_base_name=RizzmeVisuals
+          EOF
+
+          cat << 'EOF' > build.gradle
+          plugins {
+              id 'fabric-loom' version '1.9-SNAPSHOT'
+          }
+          version = project.mod_version
+          group = project.maven_group
+          base { archivesName = project.archives_base_name }
+          dependencies {
+              minecraft "com.mojang:minecraft:${project.minecraft_version}"
+              mappings loom.officialMojangMappings()
+              modImplementation "net.fabricmc:fabric-loader:${project.loader_version}"
+              modImplementation "net.fabricmc.fabric-api:fabric-api:${project.fabric_version}"
+          }
+          processResources {
+              inputs.property "version", project.version
+              filesMatching("fabric.mod.json") { expand "version": project.version }
+          }
+          java {
+              sourceCompatibility = JavaVersion.VERSION_21
+              targetCompatibility = JavaVersion.VERSION_21
+          }
+          tasks.withType(JavaCompile).configureEach { it.options.release = 21 }
+          EOF
+
+          python3 - << 'PYEOF'
+          import struct, zlib, json
+
+          def save_png(path, w, h, pixels):
+              raw = b"".join(b"\x00" + b"".join(struct.pack("BBBB", *c) for c in row) for row in pixels)
+              def chunk(tag, data):
+                  return struct.pack("!I", len(data)) + tag + data + struct.pack("!I", zlib.crc32(tag + data) & 0xffffffff)
+              png = b"\x89PNG\r\n\x1a\n" + chunk(b"IHDR", struct.pack("!IIBBBBB", w, h, 8, 6, 0, 0, 0)) + chunk(b"IDAT", zlib.compress(raw)) + chunk(b"IEND", b"")
+              with open(path, "wb") as f:
+                  f.write(png)
+
+          cape = [[(15, 11, 25, 255) for _ in range(64)] for _ in range(32)]
+          for x in range(1, 11):
+              cape[1][x] = cape[16][x] = (195, 75, 255, 255)
+          for y in range(1, 17):
+              cape[y][1] = cape[y][10] = (195, 75, 255, 255)
+          for px, py in [(4,5),(4,6),(4,7),(4,8),(4,9),(4,10),(4,11),(5,5),(6,5),(7,6),(7,7),(5,8),(6,8),(6,9),(7,10),(7,11)]:
+              cape[py][px] = (245, 160, 255, 255)
+          save_png("src/main/resources/assets/rizzmevisuals/textures/capes/rizzme_r.png", 64, 32, cape)
+
+          icon = [[(18, 14, 30, 255) for _ in range(128)] for _ in range(128)]
+          for i in range(128):
+              for b in range(6):
+                  icon[b][i] = icon[127-b][i] = icon[i][b] = icon[i][127-b] = (185, 70, 255, 255)
+          save_png("src/main/resources/assets/rizzmevisuals/icon.png", 128, 128, icon)
+
+          weapons = {
+              "bayonet_autotronic": (225, 45, 65, 255),
+              "butterfly_snowfall": (115, 215, 255, 255),
+              "karambit_fade": (255, 105, 195, 255),
+              "m9_bayonet_doppler": (155, 55, 250, 255),
+              "classic_knife": (200, 205, 215, 255),
+              "topor_bojowy_3d": (255, 185, 50, 255)
+          }
+          for name, col in weapons.items():
+              tex = [[(0, 0, 0, 0) for _ in range(16)] for _ in range(16)]
+              for i in range(3, 14):
+                  tex[15-i][i] = col
+                  if i < 13:
+                      tex[14-i][i] = (240, 240, 250, 255)
+              tex[13][2] = tex[12][3] = (55, 50, 65, 255)
+              save_png(f"src/main/resources/assets/rizzmevisuals/textures/item/{name}.png", 16, 16, tex)
+              with open(f"src/main/resources/assets/rizzmevisuals/models/item/{name}.json", "w") as mf:
+                  json.dump({"parent": "minecraft:item/handheld", "textures": {"layer0": f"rizzmevisuals:item/{name}"}}, mf, indent=2)
+          PYEOF
+
+      - name: Generowanie kodu klienta RizzmeVisuals
+        run: |
+          cd RizzmeVisuals
+
+          cat << 'EOF' > src/main/resources/fabric.mod.json
+          {
+            "schemaVersion": 1,
+            "id": "rizzmevisuals",
+            "version": "${version}",
+            "name": "RizzmeVisuals",
+            "description": "Autorski klient wizualny RizzmeVisuals.",
+            "authors": ["Rizzme"],
+            "icon": "assets/rizzmevisuals/icon.png",
+            "environment": "client",
+            "entrypoints": { "client": ["pl.rizzme.visuals.RizzmeClient"] },
+            "mixins": ["rizzmevisuals.mixins.json"],
+            "depends": { "fabricloader": ">=0.16.0", "minecraft": "1.21.4", "java": ">=21", "fabric-api": "*" }
+          }
+          EOF
+
+          cat << 'EOF' > src/main/resources/rizzmevisuals.mixins.json
+          {
+            "required": true,
+            "package": "pl.rizzme.visuals.mixin",
+            "compatibilityLevel": "JAVA_21",
+            "client": ["ClientPlayerSwingMixin", "PlayerRendererMixin"],
+            "injectors": { "defaultRequire": 1 }
+          }
+          EOF
+
+          cat << 'EOF' > src/main/resources/assets/rizzmevisuals/lang/pl_pl.json
+          {
+            "key.rizzmevisuals.menu": "Otwórz RizzmeVisuals ClickGUI",
+            "category.rizzmevisuals": "RizzmeVisuals"
+          }
+          EOF
+
+          cat << 'EOF' > src/main/java/pl/rizzme/visuals/RizzmeClient.java
+          package pl.rizzme.visuals;
+
+          import com.mojang.blaze3d.platform.InputConstants;
+          import net.fabricmc.api.ClientModInitializer;
+          import net.fabricmc.fabric.api.client.event.lifecycle.v1.ClientTickEvents;
+          import net.fabricmc.fabric.api.client.keybinding.v1.KeyBindingHelper;
+          import net.fabricmc.fabric.api.client.rendering.v1.HudRenderCallback;
+          import net.fabricmc.fabric.api.client.rendering.v1.WorldRenderEvents;
+          import net.fabricmc.fabric.api.event.player.UseItemCallback;
+          import net.minecraft.client.KeyMapping;
+          import net.minecraft.world.InteractionResult;
+          import org.lwjgl.glfw.GLFW;
+          import pl.rizzme.visuals.config.ModConfig;
+          import pl.rizzme.visuals.effects.JumpCircleRenderer;
+          import pl.rizzme.visuals.gui.ClickGuiScreen;
+          import pl.rizzme.visuals.hud.CooldownEventowek;
+          import pl.rizzme.visuals.hud.KeystrokesHud;
+          import pl.rizzme.visuals.hud.TargetHud;
+          import pl.rizzme.visuals.module.ModuleManager;
+
+          public class RizzmeClient implements ClientModInitializer {
+              public static final String MOD_ID = "rizzmevisuals";
+              private static KeyMapping openGuiKey;
+
+              @Override
+              public void onInitializeClient() {
+                  ModConfig.load();
+                  ModuleManager.init();
+
+                  openGuiKey = KeyBindingHelper.registerKeyBinding(new KeyMapping(
+                          "key.rizzmevisuals.menu",
+                          InputConstants.Type.KEYSYM,
+                          GLFW.GLFW_KEY_RIGHT_SHIFT,
+                          "category.rizzmevisuals"
+                  ));
+
+                  ClientTickEvents.END_CLIENT_TICK.register(client -> {
+                      while (openGuiKey.consumeClick()) {
+                          if (client.screen == null) {
+                              client.setScreen(new ClickGuiScreen());
+                          }
+                      }
+                      ModuleManager.onTick();
+                      JumpCircleRenderer.onTick();
+                  });
+
+                  UseItemCallback.EVENT.register((player, world, hand) -> {
+                      if (world.isClientSide) {
+                          CooldownEventowek.onUseItem(player.getItemInHand(hand));
+                      }
+                      return InteractionResult.PASS;
+                  });
+
+                  WorldRenderEvents.AFTER_TRANSLUCENT.register(context -> {
+                      JumpCircleRenderer.render(context);
+                  });
+
+                  HudRenderCallback.EVENT.register((graphics, deltaTracker) -> {
+                      CooldownEventowek.render(graphics);
+                      TargetHud.render(graphics);
+                      KeystrokesHud.render(graphics);
+                  });
+              }
+          }
+          EOF
+
+          cat << 'EOF' > src/main/java/pl/rizzme/visuals/config/ModConfig.java
+          package pl.rizzme.visuals.config;
+
+          import com.google.gson.Gson;
+          import com.google.gson.GsonBuilder;
+          import net.fabricmc.loader.api.FabricLoader;
+          import java.io.IOException;
+          import java.nio.file.Files;
+          import java.nio.file.Path;
+          import java.util.HashMap;
+          import java.util.Map;
+
+          public class ModConfig {
+              private static final Gson GSON = new GsonBuilder().setPrettyPrinting().create();
